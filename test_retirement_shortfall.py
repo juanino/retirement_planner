@@ -3,6 +3,7 @@
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -81,8 +82,9 @@ class RetirementShortfallTests(unittest.TestCase):
         self.assertIsNone(self.estimate({'traditional': 50}))
 
     def test_console_and_pdf_show_retirement_shortfall(self):
-        """Both reports display the calculated shortfall and PDF retirement year."""
+        """Verify shortfall, retirement year, and a separate PDF metrics page."""
         output = StringIO()
+        self.planner.config['current_annual_income'] = 100
         self.planner.console = Console(file=output, width=160)
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(retirement_planner, 'REPORTS_DIR', Path(directory)), \
@@ -98,6 +100,12 @@ class RetirementShortfallTests(unittest.TestCase):
             self.assertIn(b'Extra needed at retirement:', pdf.read_bytes())
             self.assertIn(b'$118.56 in traditional', pdf.read_bytes())
             self.assertIn(b'1 years \\(2031\\)', pdf.read_bytes())
+            streams = re.findall(rb'stream\r?\n(.*?)endstream', pdf.read_bytes(), re.DOTALL)
+            metrics_page = next(stream for stream in streams if b'Key Financial Metrics' in stream)
+            for label in (b'Total Contributions:', b'Investment Gains:', b'Total Accumulated:',
+                          b'Total Taxes Paid', b'Income Replacement Ratio:'):
+                self.assertIn(label, metrics_page)
+            self.assertNotIn(b'Account Information', metrics_page)
 
 
 if __name__ == '__main__':

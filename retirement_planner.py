@@ -688,7 +688,7 @@ class RetirementPlanner:
             ('FONTSIZE', (0, 1), (-1, -1), 10),
         ]))
         story.append(account_table)
-        story.append(Spacer(1, 0.3*inch))
+        story.append(PageBreak())
 
         # Key Metrics
         story.append(Paragraph('Key Financial Metrics', heading_style))
