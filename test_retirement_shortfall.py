@@ -17,8 +17,6 @@ from retirement_planner import RetirementPlanner, SHORTFALL_TOLERANCE
 
 class RetirementShortfallTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
         config = {
             'current_age': 64,
             'retirement_age': 65,
@@ -37,15 +35,18 @@ class RetirementShortfallTests(unittest.TestCase):
             },
             'withdrawal_order': ['traditional'],
         }
-        config_path = Path(self.directory.name) / 'config.yaml'
-        config_path.write_text(yaml.safe_dump(config), encoding='utf-8')
-        self.planner = RetirementPlanner(config_path)
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / 'config.yaml'
+            config_path.write_text(yaml.safe_dump(config), encoding='utf-8')
+            self.planner = RetirementPlanner(config_path)
 
     def estimate(self, balances):
+        """Estimate the additional balance needed for the given accounts."""
         projection = self.planner.calculate_retirement_phase(balances)
         return self.planner.calculate_retirement_shortfall(balances, projection)
 
     def test_shortfall_covers_all_years_with_tax_and_growth(self):
+        """The estimate covers all years and accounts for tax and growth."""
         balances = {'traditional': 50}
         shortfall = self.estimate(balances)
         self.assertEqual(shortfall, 123.56)
@@ -55,6 +56,7 @@ class RetirementShortfallTests(unittest.TestCase):
         self.assertGreater(insufficient['Unmet_Expenses'].max(), SHORTFALL_TOLERANCE)
 
     def test_zero_savings_can_be_sufficient_when_income_covers_expenses(self):
+        """Income can fund retirement even when savings start at zero."""
         self.planner.config['annual_social_security'] = 80
         self.planner.config['social_security_start_age'] = 66
         balances = {'traditional': 0}
@@ -63,6 +65,7 @@ class RetirementShortfallTests(unittest.TestCase):
         self.assertEqual(self.estimate(balances), 0)
 
     def test_unavailable_balance_does_not_hide_unmet_expenses(self):
+        """Balances outside the withdrawal order cannot cover expenses."""
         self.planner.config['accounts']['cash'] = {
             'balance': 1000, 'annual_contribution': 0, 'type': 'cash',
         }
@@ -73,25 +76,28 @@ class RetirementShortfallTests(unittest.TestCase):
             {'traditional': 0, 'cash': 1000}, projection), 0)
 
     def test_empty_withdrawal_order_reports_unavailable_estimate(self):
+        """An empty withdrawal order cannot yield a shortfall estimate."""
         self.planner.config['withdrawal_order'] = []
         self.assertIsNone(self.estimate({'traditional': 50}))
 
     def test_console_and_pdf_show_retirement_shortfall(self):
+        """Both reports display the calculated shortfall and PDF retirement year."""
         output = StringIO()
         self.planner.console = Console(file=output, width=160)
-        with patch.object(retirement_planner, 'REPORTS_DIR', Path(self.directory.name)), \
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(retirement_planner, 'REPORTS_DIR', Path(directory)), \
                 patch.object(rl_config, 'pageCompression', 0), \
                 patch.object(retirement_planner, 'datetime', wraps=datetime) as clock:
             clock.now.return_value = datetime(2030, 12, 31)
             results = self.planner.generate_full_projection()
 
-        # Accumulation grows the original balance to $55 before retirement.
-        self.assertEqual(results['retirement_shortfall'], 118.56)
-        self.assertIn('Additional balance needed at retirement: $118.56 in traditional', output.getvalue())
-        pdf = next(Path(self.directory.name).glob('retirement_report_*.pdf'))
-        self.assertIn(b'Extra needed at retirement:', pdf.read_bytes())
-        self.assertIn(b'$118.56 in traditional', pdf.read_bytes())
-        self.assertIn(b'1 years \\(2031\\)', pdf.read_bytes())
+            # Accumulation grows the original balance to $55 before retirement.
+            self.assertEqual(results['retirement_shortfall'], 118.56)
+            self.assertIn('Additional balance needed at retirement: $118.56 in traditional', output.getvalue())
+            pdf = next(Path(directory).glob('retirement_report_*.pdf'))
+            self.assertIn(b'Extra needed at retirement:', pdf.read_bytes())
+            self.assertIn(b'$118.56 in traditional', pdf.read_bytes())
+            self.assertIn(b'1 years \\(2031\\)', pdf.read_bytes())
 
 
 if __name__ == '__main__':

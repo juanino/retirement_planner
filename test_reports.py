@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent
 
 class ReportTests(unittest.TestCase):
     def test_reports_are_written_under_current_directory(self):
+        """Generated reports stay under the working directory's reports folder."""
         with tempfile.TemporaryDirectory(prefix='planner test ') as directory:
             result = subprocess.run(
                 [sys.executable, str(ROOT / 'retirement_planner.py'),
@@ -35,6 +36,7 @@ class ReportTests(unittest.TestCase):
             self.assertIn(f'reports/{pdfs[0].name}', result.stdout)
 
     def test_make_cleanup_only_removes_pdfs_in_reports(self):
+        """Make cleanup previews and removes only matching PDFs in reports."""
         with tempfile.TemporaryDirectory(prefix='planner test ') as directory:
             workdir = Path(directory)
             shutil.copy2(ROOT / 'Makefile', workdir)
