@@ -51,7 +51,7 @@ fi
 
 # Find matching PDFs
 typeset -a files
-files=($(find "$TARGET_DIR" -maxdepth 1 -type f -name 'retirement_report_*.pdf'))
+files=("$TARGET_DIR"/retirement_report_*.pdf(N.))
 
 if [[ ${#files[@]} -eq 0 ]]; then
   echo "No retirement_report_*.pdf files found in $TARGET_DIR"
@@ -60,21 +60,21 @@ fi
 
 if $DRY_RUN; then
   echo "[DRY RUN] Would delete ${#files[@]} files:"
-  printf '%s\n' $files
+  printf '%s\n' "${files[@]}"
   exit 0
 fi
 
 # Confirm deletion interactively unless NO_CONFIRM is set
 if [[ -z "${NO_CONFIRM:-}" ]]; then
   echo "About to delete ${#files[@]} files in $TARGET_DIR:"
-  printf '%s\n' $files
+  printf '%s\n' "${files[@]}"
   read -q "REPLY?Proceed? [y/N] " || { echo "\nAborted."; exit 1; }
   echo
 fi
 
 # Delete files
-for f in $files; do
-  rm -f "$f"
+for f in "${files[@]}"; do
+  rm -f -- "$f"
   echo "Deleted: $f"
 done
 

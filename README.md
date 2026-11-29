@@ -108,19 +108,21 @@ python retirement_planner.py --config config.yaml
 
 ### Cleaning generated PDF reports
 
-Use the provided script to remove timestamped PDF reports (`retirement_report_*.pdf`):
+Use the provided script to remove timestamped PDF reports (`retirement_report_*.pdf`).
+Pass `--path reports` to clean the planner's output directory; without `--path`,
+the script uses the current directory:
 
 ```bash
 chmod +x clean_reports.sh
-./clean_reports.sh --dry-run         # show what would be deleted
-./clean_reports.sh                   # delete in current directory
+./clean_reports.sh --dry-run --path reports  # show what would be deleted
+./clean_reports.sh --path reports            # delete in reports/
 ./clean_reports.sh --path /tmp/reports  # delete in another directory
 ```
 
 Set `NO_CONFIRM=1` to skip the confirmation prompt:
 
 ```bash
-NO_CONFIRM=1 ./clean_reports.sh
+NO_CONFIRM=1 ./clean_reports.sh --path reports
 ```
 
 ### Make targets
@@ -128,11 +130,15 @@ NO_CONFIRM=1 ./clean_reports.sh
 Convenient Makefile commands are included:
 
 ```bash
+make help            # display available targets
 make install         # install dependencies
 make run             # run planner with sample config.yaml
-make clean-dry       # preview deletion of retirement_report_*.pdf
-make clean           # delete retirement_report_*.pdf in repo root
+make clean-dry       # preview deletion of PDF reports in reports/
+make clean           # delete PDF reports in reports/
 ```
+
+The clean targets leave CSV files, charts, and other files untouched. They do
+not remove reports generated in the old location.
 
 To use your private configuration, pass its path:
 
@@ -147,10 +153,11 @@ The program will:
 2. Calculate accumulation phase (savings growth until retirement)
 3. Calculate retirement phase (spending through retirement)
 4. Display a comprehensive analysis in the terminal
-5. Generate detailed reports:
-   - `accumulation_phase.csv`: Year-by-year savings growth data
-   - `retirement_phase.csv`: Year-by-year retirement spending data
-   - `retirement_report_YYYYMMDD_HHMMSS.pdf`: Professional PDF report with charts and analysis
+5. Generate detailed reports in `reports/` under the current working directory:
+   - `reports/accumulation_phase.csv`: Year-by-year savings growth data
+   - `reports/retirement_phase.csv`: Year-by-year retirement spending data
+   - `reports/retirement_report_YYYYMMDD_HHMMSS.pdf`: Professional PDF report with charts and analysis
+   - Three PNG charts used in the PDF report
 
 ## Example Output
 
@@ -185,8 +192,16 @@ RETIREMENT READINESS ANALYSIS
 
 ## Understanding the Results
 
-- **SUCCESS**: Your savings are projected to last through your expected lifetime
-- **WARNING**: Your funds may run out before life expectancy - consider adjusting parameters
+- **SUCCESS**: Your projected income and withdrawals cover expenses through life expectancy
+- **WARNING**: Projected income and withdrawals do not cover expenses in at least one year
+
+The additional balance needed at retirement is the estimated amount, in
+retirement-year dollars, that must be added to the first account in the
+withdrawal order to cover all projected expenses through life expectancy. The
+estimate uses that account's return and tax treatment and the existing
+withdrawal strategy; it is not an additional annual contribution. An estimate
+of $0 means no extra balance is needed under the model's assumptions. If the
+estimate cannot be calculated, the report says so.
 
 ### Account-Level Tracking
 
@@ -201,6 +216,7 @@ The program tracks each account separately during:
 - **Total taxes paid (retirement)**: Cumulative taxes on withdrawals based on account type
 - **Income replacement ratio**: Retirement expenses as % of pre-retirement income
 - **Net withdrawal**: After-tax amount withdrawn to cover expenses
+- **Unmet expenses**: Expenses not covered by income and net withdrawals in a retirement year
 
 ### Tax Treatment by Account Type
 
@@ -220,7 +236,9 @@ The program withdraws in the order specified in `withdrawal_order` to minimize t
 The program automatically generates a comprehensive PDF report that includes:
 
 ### Report Contents
-- **Executive Summary**: Key statistics and retirement readiness status
+- **Executive Summary**: Key statistics and retirement readiness status, including
+  the estimated retirement year (report year plus years to retirement; birthdays
+  are not modeled)
 - **Account Information**: Starting and ending balances for each account
 - **Key Financial Metrics**: Contributions, gains, taxes, and replacement ratio
 - **Visual Charts**:
@@ -232,7 +250,7 @@ The program automatically generates a comprehensive PDF report that includes:
   - Withdrawals by account during retirement (year-by-year gross withdrawals per account)
 - **Professional Layout**: Color-coded sections and formatted tables
 
-The PDF report is saved with a timestamp (e.g., `retirement_report_20251213_100451.pdf`) so you can track different scenarios and plan versions.
+The PDF report is saved with a timestamp (e.g., `reports/retirement_report_20251213_100451.pdf`) so you can track different scenarios and plan versions.
 
 ## Adjusting Your Plan
 

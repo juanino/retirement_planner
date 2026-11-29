@@ -6,7 +6,9 @@ Calculates retirement savings projections and analyzes retirement readiness.
 
 import argparse
 from datetime import datetime
+from pathlib import Path
 import sys
+from xml.sax.saxutils import escape
 
 import yaml
 import pandas as pd
@@ -25,6 +27,9 @@ from reportlab.lib.enums import TA_CENTER
 import matplotlib.pyplot as plt
 import matplotlib
 matplotlib.use('Agg')  # Use non-interactive backend
+
+REPORTS_DIR = Path('reports')
+SHORTFALL_TOLERANCE = 1e-7
 
 
 class RetirementPlanner:
@@ -159,6 +164,7 @@ class RetirementPlanner:
             # Withdraw from accounts based on strategy
             total_withdrawn = 0
             total_taxes = 0
+            remaining_need = 0
             # Track gross withdrawals per account for reporting
             account_withdrawals = {name: 0 for name in accounts.keys()}
 
@@ -228,7 +234,8 @@ class RetirementPlanner:
                 'Other_Income': other_income,
                 'Gross_Withdrawal': total_withdrawn,
                 'Taxes_Paid': total_taxes,
-                'Net_Withdrawal': total_withdrawn - total_taxes
+                'Net_Withdrawal': total_withdrawn - total_taxes,
+                'Unmet_Expenses': max(0, remaining_need)
             }
 
             # Add individual account balances
@@ -246,11 +253,40 @@ class RetirementPlanner:
             social_security *= (1 + inflation_rate) if social_security > 0 else 0
             other_income *= (1 + inflation_rate) if other_income > 0 else 0
 
-            # Stop if balance reaches zero
-            if total_balance <= 0:
-                break
-
         return pd.DataFrame(data)
+
+    def calculate_retirement_shortfall(self, account_balances, retirement_df):
+        """Find the additional retirement balance needed in the first withdrawal account."""
+        if retirement_df['Unmet_Expenses'].max() <= SHORTFALL_TOLERANCE:
+            return 0.0
+
+        withdrawal_order = self.config.get('withdrawal_order', list(self.config['accounts']))
+        if not withdrawal_order:
+            return None
+        account_name = withdrawal_order[0]
+
+        def covers_expenses(cents):
+            balances = account_balances.copy()
+            balances[account_name] += cents / 100
+            projection = self.calculate_retirement_phase(balances)
+            return projection['Unmet_Expenses'].max() <= SHORTFALL_TOLERANCE
+
+        # Integer cents keep the displayed estimate sufficient after rounding.
+        upper = 1
+        max_cents = 2 ** 53
+        while upper < max_cents and not covers_expenses(upper):
+            upper *= 2
+        if not covers_expenses(upper):
+            return None
+
+        lower = 0
+        while lower + 1 < upper:
+            midpoint = (lower + upper) // 2
+            if covers_expenses(midpoint):
+                upper = midpoint
+            else:
+                lower = midpoint
+        return upper / 100
 
     def generate_full_projection(self):
         """Generate complete retirement projection."""
@@ -263,6 +299,8 @@ class RetirementPlanner:
         # Accumulation phase
         accumulation_df, final_balances = self.calculate_accumulation_phase()
         retirement_df = self.calculate_retirement_phase(final_balances)
+        shortfall = self.calculate_retirement_shortfall(final_balances, retirement_df)
+        success = retirement_df['Unmet_Expenses'].max() <= SHORTFALL_TOLERANCE
 
         self.console.print("\n[bold green]💰 ACCUMULATION PHASE[/bold green] [dim](Saving for Retirement)[/dim]\n")
         years_to_ret = self.config['retirement_age'] - self.config['current_age']
@@ -316,8 +354,6 @@ class RetirementPlanner:
 
         # Retirement phase
         self.console.print("\n[bold magenta]🏖️  RETIREMENT PHASE[/bold magenta] [dim](Spending Years)[/dim]\n")
-        retirement_df = self.calculate_retirement_phase(final_balances)
-
         final_balance = retirement_df.iloc[-1]['Total_Balance']
         final_age = retirement_df.iloc[-1]['Age']
 
@@ -370,27 +406,35 @@ class RetirementPlanner:
         # Analysis
         self.console.print()
 
-        if final_balance > 0 and final_age >= self.config['life_expectancy']:
+        if success:
             success_text = Text()
             success_text.append("✓ SUCCESS\n\n", style="bold green")
             success_text.append("You are projected to have ", style="white")
             success_text.append(f"${final_balance:,.2f}", style="bold yellow")
             success_text.append(f" remaining at age {final_age}\n\n", style="white")
             success_text.append(
-                "Your retirement savings should last through your expected lifetime.",
+                "Your projected income and savings cover expenses through your expected lifetime.\n",
                 style="dim green"
             )
+            success_text.append("Additional balance needed at retirement: $0.00", style="white")
 
             self.console.print(Panel(success_text, title="[bold]Retirement Readiness Analysis[/bold]",
                                     border_style="green", box=box.DOUBLE))
-        elif final_balance <= 0:
+        else:
+            first_unmet_age = retirement_df.loc[
+                retirement_df['Unmet_Expenses'] > SHORTFALL_TOLERANCE, 'Age'
+            ].iloc[0]
             warning_text = Text()
             warning_text.append("⚠️  WARNING\n\n", style="bold red")
-            warning_text.append(f"Funds projected to run out at age {final_age}\n", style="red")
-            warning_text.append(
-                f"This is {self.config['life_expectancy'] - final_age:.0f} years before expected life expectancy.\n\n",
-                style="yellow"
-            )
+            warning_text.append(f"Expenses are not fully funded starting at age {first_unmet_age:.0f}.\n", style="red")
+            if shortfall is None:
+                warning_text.append("Unable to estimate additional retirement savings for the withdrawal order.\n\n",
+                                    style="yellow")
+            else:
+                warning_text.append(
+                    f"Additional balance needed at retirement: ${shortfall:,.2f} "
+                    f"in {withdrawal_order[0]}.\n\n", style="yellow"
+                )
             warning_text.append("Consider:\n", style="bold white")
             warning_text.append("  • Increasing annual contributions\n", style="cyan")
             warning_text.append("  • Working longer (delay retirement)\n", style="cyan")
@@ -436,19 +480,23 @@ class RetirementPlanner:
             'total_contributions': total_contributed,
             'investment_gains': investment_gains,
             'total_taxes_paid': total_taxes_paid,
-            'success': final_balance > 0 and final_age >= self.config['life_expectancy']
+            'success': success,
+            'retirement_shortfall': shortfall,
         }
 
         # Save detailed reports
-        accumulation_df.to_csv('accumulation_phase.csv', index=False)
-        retirement_df.to_csv('retirement_phase.csv', index=False)
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        accumulation_path = REPORTS_DIR / 'accumulation_phase.csv'
+        retirement_path = REPORTS_DIR / 'retirement_phase.csv'
+        accumulation_df.to_csv(accumulation_path, index=False)
+        retirement_df.to_csv(retirement_path, index=False)
 
         # Generate PDF report
         pdf_filename = self.generate_pdf_report(results)
 
         self.console.print("\n[bold cyan]📁 Detailed Reports Saved[/bold cyan]")
-        self.console.print("  [green]✓[/green] [cyan]accumulation_phase.csv[/cyan] - Year-by-year savings growth")
-        self.console.print("  [green]✓[/green] [cyan]retirement_phase.csv[/cyan] - Year-by-year retirement spending")
+        self.console.print(f"  [green]✓[/green] [cyan]{accumulation_path}[/cyan] - Year-by-year savings growth")
+        self.console.print(f"  [green]✓[/green] [cyan]{retirement_path}[/cyan] - Year-by-year retirement spending")
         self.console.print(f"  [green]✓[/green] [cyan]{pdf_filename}[/cyan] - Complete retirement analysis report")
         self.console.print()
 
@@ -475,7 +523,7 @@ class RetirementPlanner:
         ax1.grid(True, alpha=0.3)
         plt.tight_layout()
 
-        chart1_path = 'accumulation_chart.png'
+        chart1_path = str(REPORTS_DIR / 'accumulation_chart.png')
         plt.savefig(chart1_path, dpi=150, bbox_inches='tight')
         plt.close()
 
@@ -494,7 +542,7 @@ class RetirementPlanner:
         ax2.grid(True, alpha=0.3)
         plt.tight_layout()
 
-        chart2_path = 'retirement_chart.png'
+        chart2_path = str(REPORTS_DIR / 'retirement_chart.png')
         plt.savefig(chart2_path, dpi=150, bbox_inches='tight')
         plt.close()
 
@@ -513,7 +561,7 @@ class RetirementPlanner:
         ax3.grid(True, alpha=0.3)
         plt.tight_layout()
 
-        chart3_path = 'retirement_accounts_chart.png'
+        chart3_path = str(REPORTS_DIR / 'retirement_accounts_chart.png')
         plt.savefig(chart3_path, dpi=150, bbox_inches='tight')
         plt.close()
 
@@ -521,8 +569,10 @@ class RetirementPlanner:
 
     def generate_pdf_report(self, results):
         """Generate a comprehensive PDF report."""
-        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        filename = f'retirement_report_{timestamp}.pdf'
+        generated_at = datetime.now()
+        timestamp = generated_at.strftime('%Y%m%d_%H%M%S')
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        filename = str(REPORTS_DIR / f'retirement_report_{timestamp}.pdf')
 
         doc = SimpleDocTemplate(filename, pagesize=letter,
                                leftMargin=0.75*inch, rightMargin=0.75*inch,
@@ -552,7 +602,7 @@ class RetirementPlanner:
 
         # Title
         story.append(Paragraph('Retirement Planning Analysis Report', title_style))
-        story.append(Paragraph(f'Generated: {datetime.now().strftime("%B %d, %Y")}', styles['Normal']))
+        story.append(Paragraph(f'Generated: {generated_at.strftime("%B %d, %Y")}', styles['Normal']))
         story.append(Spacer(1, 0.3*inch))
 
         # Executive Summary
@@ -564,17 +614,27 @@ class RetirementPlanner:
         success = results['success']
         status_color = colors.green if success else colors.red
         status_text = "✓ SUCCESS" if success else "⚠ WARNING"
+        years_to_retirement = self.config['retirement_age'] - self.config['current_age']
+        retirement_year = generated_at.year + years_to_retirement
 
         summary_data = [
             ['Status:', Paragraph(f'<font color="{status_color.hexval()}">{status_text}</font>', styles['Normal'])],
             ['Current Age:', f"{self.config['current_age']} years"],
             ['Retirement Age:', f"{self.config['retirement_age']} years"],
             ['Life Expectancy:', f"{self.config['life_expectancy']} years"],
-            ['Years to Retirement:', f"{self.config['retirement_age'] - self.config['current_age']} years"],
+            ['Years to Retirement:', f"{years_to_retirement} years ({retirement_year})"],
             ['Balance at Retirement:', f"${results['retirement_balance']:,.2f}"],
             ['Final Balance:', f"${results['final_balance']:,.2f}"],
             ['Final Age:', f"{results['final_age']:.0f} years"],
         ]
+        if results['retirement_shortfall'] is None:
+            shortfall_text = 'Unable to estimate for the withdrawal order'
+        elif results['retirement_shortfall'] > 0:
+            withdrawal_order = self.config.get('withdrawal_order', list(self.config['accounts']))
+            shortfall_text = f"${results['retirement_shortfall']:,.2f} in {withdrawal_order[0]}"
+        else:
+            shortfall_text = '$0.00'
+        summary_data.append(['Extra needed at retirement:', Paragraph(escape(shortfall_text), styles['Normal'])])
 
         summary_table = RLTable(summary_data, colWidths=[2.5*inch, 3*inch])
         summary_table.setStyle(TableStyle([

@@ -213,3 +213,4 @@ __marimo__/
 !*.build-windows.yml
 *.csv
 .DS_*
+/reports/
